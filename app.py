@@ -36,6 +36,8 @@ from tax_logic import (
     AGE_CATEGORY_BELOW_60,
     AGE_CATEGORY_SENIOR,
     AGE_CATEGORY_SUPER_SENIOR,
+    FISCAL_MONTHS,
+    distribute_evenly,
 )
 
 st.set_page_config(page_title="Explainable Tax Engine", layout="wide")
@@ -48,36 +50,333 @@ tab1, tab2 = st.tabs(["HRA Calculator", "Full Computation"])
 # Tab 1: HRA Calculator
 # -----------------------------------------------------------
 with tab1:
-    st.caption("HRA Exemption under Section 10(13A) - applies to Old Regime only")
+    st.subheader("📊 Multi-Period Salary Structure (mid-year appraisals)")
+    st.caption(
+        "If your salary structure changed mid-year (e.g. Apr-Dec at one "
+        "rate, Jan-Mar after an appraisal), fill in the form below for "
+        "one period, click Add, then change just the fields that differ "
+        "and Add again for the next period. Each period becomes a row "
+        "in the table - this matches the 'Total Allowance' + monthly "
+        "grid layout from a typical salary Excel sheet."
+    )
 
-    column1, column2 = st.columns(2)
-    with column1:
-        basic = st.number_input("Basic Salary (monthly ₹)", min_value=0, value=116097)
-        hra_received = st.number_input(
-            "HRA Received (monthly ₹)", min_value=0, value=58049
+    EARNINGS_FIELDS = [
+        ("basic_annual", "Basic Pay"),
+        ("hra_annual", "House Rent Allowance"),
+        ("special_allowance_annual", "Special Allowance"),
+        ("internet_allowance_annual", "Internet Allowance"),
+        ("nps_annual", "NPS (Employer)"),
+    ]
+    DEDUCTION_FIELDS = [
+        ("pf_annual", "Provident Fund"),
+        ("prof_tax_annual", "Professional Tax"),
+        ("mediclaim_annual", "Mediclaim"),
+        ("csr_annual", "CSR Contribution"),
+        ("share_adv_annual", "Share Adv. Received"),
+    ]
+    # Lump-sum, one-time payments - NOT a recurring monthly rate. The
+    # figure entered is the TOTAL actually received during this period,
+    # so it must be spread across THIS period's own months (num_months),
+    # not always dumped into a fixed month like March - a period that
+    # doesn't span March at all would otherwise silently lose this value.
+    MISC_FIELDS = [
+        ("misc_annual", "Misc"),
+        ("leave_encash_annual", "Leave Encashment"),
+        ("gifts_annual", "Gifts"),
+    ]
+    ALL_FIELD_KEYS = (
+        [k for k, _ in EARNINGS_FIELDS]
+        + [k for k, _ in DEDUCTION_FIELDS]
+        + [k for k, _ in MISC_FIELDS]
+    )
+
+    if "hra_periods" not in st.session_state:
+        st.session_state.hra_periods = []
+
+    for key in ALL_FIELD_KEYS:
+        if f"hraform_{key}" not in st.session_state:
+            st.session_state[f"hraform_{key}"] = 0
+    if "hraform_start_month" not in st.session_state:
+        st.session_state["hraform_start_month"] = "Apr"
+    if "hraform_num_months" not in st.session_state:
+        st.session_state["hraform_num_months"] = 1
+
+    with st.container(border=True):
+        st.markdown("**➕ Add / Edit a Period**")
+
+        dc1, dc2 = st.columns(2)
+        dc1.selectbox("Start month", FISCAL_MONTHS, key="hraform_start_month")
+        dc2.number_input(
+            "Number of months", min_value=1, max_value=12, key="hraform_num_months"
         )
-    with column2:
-        rent_paid = st.number_input("Rent Paid (monthly ₹)", min_value=0, value=25000)
-        is_metro = st.checkbox("Metro city (Delhi/Mumbai/Kolkata/Chennai)", value=False)
 
-    exemption = calculate_hra_exemption(basic, hra_received, rent_paid, is_metro)
+        with st.expander("💰 Earnings (annual ₹)", expanded=True):
+            cols = st.columns(3)
+            for i, (key, label) in enumerate(EARNINGS_FIELDS):
+                cols[i % 3].number_input(
+                    label, min_value=0, key=f"hraform_{key}", step=1000
+                )
 
-    st.metric(label="HRA Exemption (monthly)", value=f"₹{exemption:,.0f}")
+        with st.expander("➖ Deductions (annual ₹)", expanded=False):
+            cols = st.columns(3)
+            for i, (key, label) in enumerate(DEDUCTION_FIELDS):
+                cols[i % 3].number_input(
+                    label, min_value=0, key=f"hraform_{key}", step=500
+                )
 
-    st.write("**Why this number?** It's the least of:")
-    option1 = hra_received
-    option2 = max(0, rent_paid - (0.10 * basic))
-    option3 = basic * (0.50 if is_metro else 0.40)
+        with st.expander(
+            "🎁 One-time payments (total ₹ for THIS period)", expanded=False
+        ):
+            st.caption(
+                "Lump sums actually received during this period's months, "
+                "not a monthly rate - we'll spread each evenly across "
+                "this period's own duration."
+            )
+            cols = st.columns(3)
+            for i, (key, label) in enumerate(MISC_FIELDS):
+                cols[i % 3].number_input(
+                    label, min_value=0, key=f"hraform_{key}", step=500
+                )
 
-    options = {
-        "Actual HRA received": option1,
-        "Rent paid − 10% of Basic": option2,
-        f"{'50' if is_metro else '40'}% of Basic": option3,
-    }
+        if st.button("➕ Add Period", type="primary"):
+            new_period = {
+                "start_month": st.session_state["hraform_start_month"],
+                "num_months": st.session_state["hraform_num_months"],
+            }
+            for key in ALL_FIELD_KEYS:
+                new_period[key] = st.session_state[f"hraform_{key}"]
+            st.session_state.hra_periods.append(new_period)
+            st.rerun()
 
-    for label, value in options.items():
-        won = " ← lowest (this wins)" if round(value, 2) == exemption else ""
-        st.write(f"- {label}: ₹{value:,.0f}{won}")
+    if not st.session_state.hra_periods:
+        st.info("No periods added yet - fill in the form above and click 'Add Period'.")
+    else:
+        is_metro_multi = st.checkbox(
+            "Metro city (Delhi/Mumbai/Kolkata/Chennai)",
+            value=False,
+            key="hra_multi_metro",
+        )
+
+        st.markdown("**Periods Added**")
+        period_table_rows = []
+        for i, p in enumerate(st.session_state.hra_periods):
+            start_idx = FISCAL_MONTHS.index(p["start_month"])
+            end_month = FISCAL_MONTHS[(start_idx + p["num_months"] - 1) % 12]
+            gross = round(sum(p[k] for k, _ in EARNINGS_FIELDS + MISC_FIELDS))
+            deductions = round(sum(p[k] for k, _ in DEDUCTION_FIELDS))
+            row = {
+                "#": i,
+                "Period": f"{p['start_month']} → {end_month}",
+                "Months": p["num_months"],
+            }
+            for k, label in EARNINGS_FIELDS + MISC_FIELDS:
+                row[label] = round(p[k])
+            row["Gross Earnings"] = gross
+            for k, label in DEDUCTION_FIELDS:
+                row[label] = round(p[k])
+            row["Total Deductions"] = deductions
+            row["Net Pay"] = gross - deductions
+            period_table_rows.append(row)
+
+        st.dataframe(
+            period_table_rows,
+            column_config={
+                col: st.column_config.NumberColumn(format="₹%d")
+                for col in list(period_table_rows[0].keys())
+                if col not in ("#", "Period", "Months")
+            },
+            hide_index=True,
+            width="stretch",
+        )
+
+        remove_idx = st.selectbox(
+            "Remove a period",
+            options=list(range(len(st.session_state.hra_periods))),
+            format_func=lambda i: period_table_rows[i]["Period"]
+            + f" ({period_table_rows[i]['Months']} months)",
+            key="hra_remove_select",
+        )
+        if st.button("🗑 Remove Selected Period"):
+            st.session_state.hra_periods.pop(remove_idx)
+            st.rerun()
+
+        total_months = sum(p["num_months"] for p in st.session_state.hra_periods)
+        if total_months != 12:
+            st.warning(
+                f"Periods add up to {total_months} months, not 12 - adjust "
+                f"'Number of months' on each period so they total 12 for a "
+                f"full financial year."
+            )
+
+        st.markdown("**Monthly Breakdown - Earnings** (validate against your payslip)")
+        earn_month_rows = []
+        for p in st.session_state.hra_periods:
+            start_idx = FISCAL_MONTHS.index(p["start_month"])
+            n = p["num_months"]
+
+            # Recurring fields: annual figure is a rate (x12) - this
+            # period's true contribution is rate/12*n, split across its
+            # own n months without drift.
+            field_month_values = {}
+            for k, label in EARNINGS_FIELDS:
+                period_total = p[k] / 12 * n
+                field_month_values[label] = distribute_evenly(period_total, n)
+            # Lump sums: figure IS the period total already - split
+            # directly across this period's own n months.
+            for k, label in MISC_FIELDS:
+                field_month_values[label] = distribute_evenly(p[k], n)
+
+            for m in range(n):
+                month_idx = (start_idx + m) % 12
+                row = {"Month": FISCAL_MONTHS[month_idx]}
+                for _, label in EARNINGS_FIELDS + MISC_FIELDS:
+                    row[label] = field_month_values[label][m]
+                row["Gross Earnings"] = sum(
+                    row[label] for _, label in EARNINGS_FIELDS + MISC_FIELDS
+                )
+                earn_month_rows.append(row)
+        if earn_month_rows:
+            totals = {"Month": "Total"}
+            for _, label in EARNINGS_FIELDS + MISC_FIELDS:
+                totals[label] = sum(r[label] for r in earn_month_rows)
+            totals["Gross Earnings"] = sum(r["Gross Earnings"] for r in earn_month_rows)
+            st.dataframe(
+                earn_month_rows + [totals],
+                column_config={
+                    label: st.column_config.NumberColumn(format="₹%d")
+                    for _, label in EARNINGS_FIELDS + MISC_FIELDS
+                }
+                | {"Gross Earnings": st.column_config.NumberColumn(format="₹%d")},
+                hide_index=True,
+                width="stretch",
+            )
+
+        st.markdown("**Monthly Breakdown - Deductions**")
+        ded_month_rows = []
+        for p in st.session_state.hra_periods:
+            start_idx = FISCAL_MONTHS.index(p["start_month"])
+            n = p["num_months"]
+
+            field_month_values = {}
+            for k, label in DEDUCTION_FIELDS:
+                period_total = p[k] / 12 * n
+                field_month_values[label] = distribute_evenly(period_total, n)
+
+            for m in range(n):
+                month_idx = (start_idx + m) % 12
+                row = {"Month": FISCAL_MONTHS[month_idx]}
+                for _, label in DEDUCTION_FIELDS:
+                    row[label] = field_month_values[label][m]
+                row["Total Deductions"] = sum(
+                    row[label] for _, label in DEDUCTION_FIELDS
+                )
+                ded_month_rows.append(row)
+        if ded_month_rows:
+            totals = {"Month": "Total"}
+            for _, label in DEDUCTION_FIELDS:
+                totals[label] = sum(r[label] for r in ded_month_rows)
+            totals["Total Deductions"] = sum(
+                r["Total Deductions"] for r in ded_month_rows
+            )
+            st.dataframe(
+                ded_month_rows + [totals],
+                column_config={
+                    label: st.column_config.NumberColumn(format="₹%d")
+                    for _, label in DEDUCTION_FIELDS
+                }
+                | {"Total Deductions": st.column_config.NumberColumn(format="₹%d")},
+                hide_index=True,
+                width="stretch",
+            )
+
+        # HRA exemption: computed ONCE from the summed annual totals across
+        # all periods (the "annual aggregate" method), not itemized per
+        # period - simpler to read. Rent is asked once here since it
+        # doesn't come from the salary structure and typically doesn't
+        # change with an appraisal.
+        st.divider()
+        st.subheader("🏠 HRA Exemption (using totals above)")
+        st.caption(
+            "Uses Total Basic and Total HRA Received from the Periods "
+            "table, plus the rent you enter below."
+        )
+
+        # NOTE: basic_annual/hra_annual are ANNUALIZED rates (monthly x 12),
+        # not each period's actual earned amount - summing them raw would
+        # double-count. Actual earned = rate/12 * that period's own months.
+        total_basic = round(
+            sum(
+                p["basic_annual"] / 12 * p["num_months"]
+                for p in st.session_state.hra_periods
+            )
+        )
+        total_hra_received = round(
+            sum(
+                p["hra_annual"] / 12 * p["num_months"]
+                for p in st.session_state.hra_periods
+            )
+        )
+
+        hc1, hc2 = st.columns(2)
+        # Key includes the computed value itself, so whenever periods
+        # change (and the computed total changes), Streamlit treats this
+        # as a fresh widget and shows the new total - rather than getting
+        # stuck on a stale value from before, which is what would happen
+        # with a fixed key (widgets only use `value` on first creation).
+        # You can still edit it for this specific total if you want to
+        # override the current calculation.
+        total_basic = hc1.number_input(
+            "Total Basic (annual ₹)",
+            min_value=0,
+            value=total_basic,
+            key=f"hra_total_basic_{total_basic}",
+        )
+        total_hra_received = hc2.number_input(
+            "Total HRA Received (annual ₹)",
+            min_value=0,
+            value=total_hra_received,
+            key=f"hra_total_hra_{total_hra_received}",
+        )
+
+        total_rent = st.number_input(
+            "Total Rent Paid (annual ₹)",
+            min_value=0,
+            value=300000,
+            key="hra_multi_total_rent",
+        )
+
+        agg_exemption = calculate_hra_exemption(
+            total_basic, total_hra_received, total_rent, is_metro_multi
+        )
+
+        st.write("**Why this number?** It's the least of:")
+        opt1 = total_hra_received
+        opt2 = max(0, total_rent - 0.10 * total_basic)
+        opt3 = total_basic * (0.50 if is_metro_multi else 0.40)
+        agg_options = {
+            "Total HRA Received": opt1,
+            "Total Rent Paid − 10% of Total Basic": opt2,
+            f"{'50' if is_metro_multi else '40'}% of Total Basic": opt3,
+        }
+        for label, value in agg_options.items():
+            won = (
+                " ← lowest (this wins)" if round(value) == round(agg_exemption) else ""
+            )
+            st.write(f"- {label}: ₹{value:,.0f}{won}")
+
+        st.markdown(
+            f"<div style='background-color:rgba(34,197,94,0.12); border-radius:8px; "
+            f"padding:16px; text-align:center; margin-top:8px;'>"
+            f"<div style='font-size:0.85rem; color:gray;'>Total Annual HRA Exemption</div>"
+            f"<div style='font-size:1.8rem; font-weight:700; color:#4ade80;'>"
+            f"₹{agg_exemption:,.0f}</div></div>",
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            "Copy this figure into the Full Computation tab's HRA section "
+            "for the full tax calculation."
+        )
+
 
 # -----------------------------------------------------------
 # Tab 2: Full Computation (everything combined)

@@ -194,11 +194,10 @@ def calculate_balance_tax_payable(
     return round(net_tax_liability - tax_already_paid, 2)
 
 
-def round_to_nearest_10(amount: float) -> float:
+def round_up_to_10(amount: float) -> float:
     """
     Sections 288A and 288B of the Income Tax Act: taxable income must
-    both be rounded to the nearest ₹10 (not just the nearest rupee,
-    which is all we've done so far).
+    both be rounded up to the ₹10.
 
     Two steps, matching the law exactly:
       1. Ignore paise - round to the nearest whole rupee first.
@@ -207,16 +206,15 @@ def round_to_nearest_10(amount: float) -> float:
          2372395.0 - without this step, checking the tens digit
          on the noisy value gives the WRONG answer.)
       2. Round that whole-rupee amount to the nearest 10, using
-         "round half up" - if the last digit is 5 or more, round UP;
-         otherwise round DOWN. Python's built-in round() won't do
-         this correctly for .5 cases (it uses "banker's rounding"),
-         so we compute it manually.
+         "round up" - if the last digit is not 0, round UP to the next 10;
+         otherwise leave it as is. Python's built-in round() won't do
+         this correctly for this case, so we compute it manually.
     """
     whole_rupees = round(amount)  # step 1: ignore paise, fix float noise
     remainder = whole_rupees % 10  # step 2: round to nearest 10
-    if remainder >= 5:
+    if remainder > 0:
         return float(whole_rupees - remainder + 10)
-    return float(whole_rupees - remainder)
+    return float(whole_rupees)
 
 
 # Section 87A rebate: below a taxable income threshold, you get a
@@ -419,6 +417,41 @@ def calculate_hra_exemption(
     return round(exemption, 2)
 
 
+def distribute_evenly(total: float, num_parts: int) -> list:
+    """
+    Splits `total` into `num_parts` whole-rupee amounts that sum EXACTLY
+    back to round(total) - avoids the classic rounding-drift bug where
+    independently rounding each part (e.g. round(total/12) applied 12
+    times) can under- or over-count the true total by a few rupees.
+    ₹2,500 / 12 = ₹208.33 -> naive rounding gives 208x12 = ₹2,496, a
+    ₹4 shortfall. This instead gives most months the base amount and
+    the leftover rupees to the first few months, so it sums exactly -
+    which also happens to mirror how real payroll systems often show
+    Professional Tax as e.g. ₹200 for 11 months and ₹300 for 1 month.
+    """
+    total = round(total)
+    base = total // num_parts
+    remainder = total - base * num_parts
+    return [base + 1 if i < remainder else base for i in range(num_parts)]
+
+
+# Indian financial year runs April to March, not January to December.
+FISCAL_MONTHS = [
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+    "Jan",
+    "Feb",
+    "Mar",
+]
+
+
 def calculate_80c_deduction(invested_amount: float) -> float:
     """
     Section 80C: PF, LIC, ELSS, etc. Old Regime only.
@@ -482,7 +515,7 @@ def compute_taxable_income(
         - deduction_80tta_ttb
     )
     taxable = max(0, taxable)  # taxable income can't go negative
-    return round_to_nearest_10(round(taxable, 2))  # Section 288A rounding
+    return round_up_to_10(round(taxable, 2))  # Section 288A rounding
 
 
 def calculate_80ccd_2_deduction(

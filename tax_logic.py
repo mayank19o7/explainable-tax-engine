@@ -611,6 +611,117 @@ def calculate_80tta_ttb_deduction(
     return round(min(savings_interest, LIMIT_80TTA), 2)
 
 
+# ---------------------------------------------------------------
+# Advance Tax interest - Sections 234B and 234C
+# ---------------------------------------------------------------
+# Section 208: advance tax is mandatory only if total tax liability
+# for the year, after TDS/TCS, is ₹10,000 or more.
+ADVANCE_TAX_THRESHOLD = 10000
+
+# (label, trigger_pct, target_pct, interest_months)
+# trigger_pct: cumulative advance tax paid below this % by the due date
+#   is what TRIGGERS interest for that installment (has statutory
+#   tolerance for Jun/Sep - 12%/36% instead of the "target" 15%/45%).
+# target_pct: once triggered, the SHORTFALL for interest purposes is
+#   measured against this % (the original, un-relaxed target) - NOT
+#   the trigger_pct. This distinction matters: paying exactly 12% by
+#   June avoids interest entirely, but paying only 10% still owes
+#   interest on the gap to 15%, not just to 12%.
+# interest_months: 3 months for the first three installments, 1 for
+#   the final one (Rule: 1% per month, simple interest).
+INSTALLMENT_SCHEDULE_234C = [
+    ("15 Jun", 0.12, 0.15, 3),
+    ("15 Sep", 0.36, 0.45, 3),
+    ("15 Dec", 0.75, 0.75, 3),
+    ("15 Mar", 1.00, 1.00, 1),
+]
+
+
+def round_down_to_nearest_100(amount: float) -> float:
+    """
+    Rule 119A: the amount on which 234B/234C interest is calculated
+    is rounded DOWN to the nearest ₹100 first (not the usual "round
+    half up to nearest 10" used elsewhere in this file - this is a
+    different, coarser rule specific to interest calculations).
+    """
+    return (int(amount) // 100) * 100
+
+
+def months_elapsed_since(start_date, end_date) -> int:
+    """
+    Number of months from start_date to end_date, where ANY part of a
+    month counts as a full month (e.g. April 1 to April 5 = 1 month;
+    April 1 to May 2 = 2 months). Returns 0 if end_date is before
+    start_date.
+    """
+    if end_date < start_date:
+        return 0
+    return (
+        (end_date.year - start_date.year) * 12 + (end_date.month - start_date.month) + 1
+    )
+
+
+def calculate_234b_interest(
+    assessed_tax: float, advance_tax_paid: float, months_elapsed: int
+) -> dict:
+    """
+    Section 234B: interest for not paying enough advance tax overall.
+
+    Triggers if advance_tax_paid < 90% of assessed_tax (assessed_tax =
+    total tax liability for the year, AFTER TDS/TCS - i.e. what you
+    still owed at the start of the year that should have been paid
+    as advance tax). Interest = 1% per month (simple) on the shortfall,
+    from 1 April of the assessment year until the date of payment.
+    """
+    if advance_tax_paid >= 0.90 * assessed_tax:
+        return {"applicable": False, "shortfall": 0, "interest": 0}
+
+    shortfall = round_down_to_nearest_100(assessed_tax - advance_tax_paid)
+    interest = round(shortfall * 0.01 * months_elapsed, 2)
+    return {"applicable": True, "shortfall": shortfall, "interest": interest}
+
+
+def calculate_234c_interest(tax_due: float, cumulative_paid: dict) -> dict:
+    """
+    Section 234C: interest for missing quarterly installment targets,
+    even if the full year's tax was eventually paid on time overall.
+
+    `cumulative_paid` is a dict like {"15 Jun": X, "15 Sep": Y,
+    "15 Dec": Z, "15 Mar": W} - each value is the TOTAL advance tax
+    paid so far AS OF that date (cumulative, not just that quarter's
+    payment).
+
+    Returns a breakdown per installment plus the total interest.
+    """
+    breakdown = []
+    total_interest = 0.0
+
+    for label, trigger_pct, target_pct, months in INSTALLMENT_SCHEDULE_234C:
+        paid_so_far = cumulative_paid.get(label, 0)
+        trigger_amount = trigger_pct * tax_due
+        target_amount = target_pct * tax_due
+
+        if paid_so_far < trigger_amount:
+            shortfall = round_down_to_nearest_100(target_amount - paid_so_far)
+            shortfall = max(0, shortfall)  # in case rounding produces a tiny negative
+            interest = round(shortfall * 0.01 * months, 2)
+            total_interest += interest
+            breakdown.append(
+                {
+                    "installment": label,
+                    "shortfall": shortfall,
+                    "months": months,
+                    "interest": interest,
+                }
+            )
+        else:
+            breakdown.append(
+                {"installment": label, "shortfall": 0, "months": months, "interest": 0}
+            )
+
+    return {"breakdown": breakdown, "total_interest": round(total_interest, 2)}
+
+
 # This block only runs when you execute THIS file directly
 # (e.g. `python3 tax_logic.py`). It will NOT run when this file
 # is imported by app.py or by another script.

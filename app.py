@@ -38,7 +38,12 @@ from tax_logic import (
     AGE_CATEGORY_SUPER_SENIOR,
     FISCAL_MONTHS,
     distribute_evenly,
+    ADVANCE_TAX_THRESHOLD,
+    calculate_234b_interest,
+    calculate_234c_interest,
+    months_elapsed_since,
 )
+from datetime import date
 
 st.set_page_config(page_title="Explainable Tax Engine", layout="wide")
 
@@ -971,4 +976,137 @@ with tab2:
             "Old Regime adds a 37% slab above ₹5Cr. 80CCD(2) assumes 14% (Govt) / 10% (private) of Basic "
             "under Old Regime and 14% for everyone under New Regime - some employers use a different base "
             "(e.g. Basic+DA), which can cause a small gap vs your Form16."
+        )
+
+    st.divider()
+    st.subheader("⏰ Advance Tax Interest (Sections 234B & 234C)")
+    st.caption(
+        "If your tax liability after TDS is ₹10,000 or more (Section 208), "
+        "you're required to pay tax in quarterly instalments during the "
+        "year, not just at filing time. Section 234B charges interest if "
+        "you underpaid overall; Section 234C charges interest if you "
+        "missed a quarterly checkpoint, even if you paid the full amount "
+        "by year-end."
+    )
+
+    adv_col1, adv_col2 = st.columns(2)
+    adv_regime_choice = adv_col1.selectbox(
+        "Which regime's numbers to use?",
+        ["Old Regime", "New Regime"],
+        index=0 if net_tax_old <= net_tax_new else 1,
+        key="adv_regime_choice",
+    )
+    adv_is_senior_exempt = adv_col2.checkbox(
+        "I'm a resident senior citizen (60+) with no business/professional income",
+        value=(full_age_category != AGE_CATEGORY_BELOW_60),
+        key="adv_senior_exempt",
+        help="Section 207 proviso: such taxpayers are fully exempt from "
+        "the advance tax requirement, regardless of tax amount.",
+    )
+
+    selected_net_tax = net_tax_old if adv_regime_choice == "Old Regime" else net_tax_new
+    assessed_tax = max(0, round(selected_net_tax - tax_already_paid))
+
+    if adv_is_senior_exempt:
+        st.info(
+            "Exempt from advance tax under Section 207 - no 234B/234C "
+            "interest applies regardless of tax amount."
+        )
+    elif assessed_tax < ADVANCE_TAX_THRESHOLD:
+        st.success(
+            f"No advance tax obligation - tax liability after TDS "
+            f"(₹{assessed_tax:,.0f}) is below the ₹10,000 threshold."
+        )
+    else:
+        st.write(
+            f"**Tax liability after TDS (assessed tax): ₹{assessed_tax:,.0f}** "
+            f"- advance tax is mandatory."
+        )
+
+        st.markdown("**Cumulative Advance Tax Paid by each date**")
+        qc1, qc2, qc3, qc4 = st.columns(4)
+        paid_jun = qc1.number_input(
+            "By 15 Jun (₹)", min_value=0, value=0, key="adv_jun"
+        )
+        paid_sep = qc2.number_input(
+            "By 15 Sep (₹, cumulative)", min_value=0, value=0, key="adv_sep"
+        )
+        paid_dec = qc3.number_input(
+            "By 15 Dec (₹, cumulative)", min_value=0, value=0, key="adv_dec"
+        )
+        paid_mar = qc4.number_input(
+            "By 15 Mar (₹, cumulative)", min_value=0, value=0, key="adv_mar"
+        )
+        cumulative_paid = {
+            "15 Jun": paid_jun,
+            "15 Sep": paid_sep,
+            "15 Dec": paid_dec,
+            "15 Mar": paid_mar,
+        }
+
+        # Derive 1 April of the assessment year from the selected FY label
+        # (e.g. "FY 2025-26" -> FY starts calendar year 2025 -> AY starts
+        # 1 April 2026, the day immediately after the FY ends).
+        fy_start_year = int(full_fiscal_year.split(" ")[1].split("-")[0])
+        assessment_year_start = date(fy_start_year + 1, 4, 1)
+
+        payment_date = st.date_input(
+            "Date you paid the balance tax / filed your return",
+            value=date(fy_start_year + 1, 7, 31),
+            min_value=assessment_year_start,
+            key="adv_payment_date",
+            help="Used to calculate how many months of 234B interest "
+            "have accrued, from 1 April of the assessment year.",
+        )
+        months_elapsed = months_elapsed_since(assessment_year_start, payment_date)
+
+        result_234b = calculate_234b_interest(assessed_tax, paid_mar, months_elapsed)
+        result_234c = calculate_234c_interest(assessed_tax, cumulative_paid)
+
+        st.markdown("**Section 234C - Instalment-by-instalment**")
+        c234_rows = [
+            {
+                "Instalment": row["installment"],
+                "Shortfall": row["shortfall"],
+                "Months": row["months"],
+                "Interest": row["interest"],
+            }
+            for row in result_234c["breakdown"]
+        ]
+        st.dataframe(
+            c234_rows,
+            column_config={
+                "Shortfall": st.column_config.NumberColumn(format="₹%d"),
+                "Interest": st.column_config.NumberColumn(format="₹%d"),
+            },
+            hide_index=True,
+            width="stretch",
+        )
+
+        st.markdown("**Section 234B - Year-end shortfall**")
+        if result_234b["applicable"]:
+            st.write(
+                f"Total advance tax paid by 31 Mar (₹{paid_mar:,.0f}) is less than "
+                f"90% of assessed tax (₹{0.90 * assessed_tax:,.0f}). "
+                f"Shortfall: ₹{result_234b['shortfall']:,.0f}, "
+                f"for {months_elapsed} month(s) = **₹{result_234b['interest']:,.0f}**"
+            )
+        else:
+            st.write(
+                "Not applicable - at least 90% of assessed tax paid as advance tax."
+            )
+
+        total_interest = result_234b["interest"] + result_234c["total_interest"]
+        st.markdown(
+            f"<div style='background-color:rgba(239,68,68,0.12); border-radius:8px; "
+            f"padding:16px; text-align:center; margin-top:8px;'>"
+            f"<div style='font-size:0.85rem; color:gray;'>Total Interest (234B + 234C)</div>"
+            f"<div style='font-size:1.8rem; font-weight:700; color:#f87171;'>"
+            f"₹{total_interest:,.0f}</div></div>",
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            "Simplified: doesn't account for capital gains/lottery/new-business "
+            "income exemptions from 234C, which have special timing rules of "
+            "their own."
         )

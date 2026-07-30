@@ -357,6 +357,14 @@ Examples:
 
 ## Monthly Salary Structure Engine (Payroll Simulation)
 
+**STATUS: Built**, as "Multi-Period Salary Structure" in the HRA
+Calculator tab - see the "Already resolved" note under
+[Backlog & Roadmap](#already-resolved-from-this-review) for how the
+final implementation differs from the design below (dynamic period
+list instead of a fixed two-block model; HRA exemption via the
+annual-aggregate method rather than summed period-by-period). The
+design notes below are kept as the original reasoning/context.
+
 The app currently takes salary as **flat annual figures** (Basic,
 HRA, etc.) computed once for the whole year. Real payroll/tax-sheet
 data (see `Salary + Tax Simulator Sheet FY.2024-2025.xlsx`'s `Salary`
@@ -606,16 +614,11 @@ implemented (and checked off in `README.md`).
 
 ### Priority order
 
-1.  **House Property income** — Section 24(b) home loan interest
-    exemption, self-occupied vs. let-out, loss from house property.
-    Bundle in two related items surfaced by a real employer tax sheet
-    (`dist/IncomeTaxCalculator.pdf`), used every payroll cycle:
-    -   **Section 10 exempt allowances** (LTA, conveyance, etc.) —
-        subtracted from Gross Salary before Standard Deduction/HRA;
-        currently not modeled at all.
-    -   **80EE / 80EEA** — additional home loan interest deductions
-        (older 2016-17 scheme / newer 2019-22 scheme), on top of the
-        regular Sec 24(b) interest exemption above.
+1.  **80EE / 80EEA** — additional home loan interest deductions (older
+    2016-17 scheme / newer 2019-22 scheme), on top of the regular
+    Sec 24(b) interest exemption. The base 24(b) exemption itself is
+    now built (see "Already resolved" below) - 80EE/80EEA are an
+    incremental top-up on top of that, still outstanding.
 2.  **80E, 80GG, 80U, 80DD, 80DDB, broader 80G/80GGA/80GGC
     categories** — all present in the real documents, none built.
 3.  **Capital Gains module** — the real filed ITR-2 has a Capital
@@ -673,6 +676,43 @@ implemented (and checked off in `README.md`).
     tax-saving FD/bonds) for clarity without adding UI complexity.
 -   Real tax documents used for this review are kept out of version
     control (in a git-ignored folder), never committed.
+-   **House Property income + Section 24(b) home loan interest** —
+    self-occupied (interest-only loss, capped ₹2L if construction
+    completed within 5 years / ₹30K otherwise; **fully disallowed
+    under New Regime**, not just capped lower) and let-out (rent −
+    municipal tax − flat 30% standard deduction − uncapped interest,
+    identical formula in both regimes since it's an expense against
+    rental income, not a personal deduction). Regime-specific loss
+    set-off: Old Regime caps the usable loss at ₹2L/year against other
+    income (Section 71(3A)) with the excess carried forward up to 8
+    years; New Regime loss is fully quarantined - can't offset other
+    income at all, and doesn't carry forward either. **80EE/80EEA
+    top-up remain outstanding** (see Priority order above).
+-   **Section 10 exempt allowances**, renamed to **Allowances u/s 11**
+    to match the new Income Tax Act 2025's renumbering (effective
+    April 2026) - a single aggregate input for LTA/Transport/Children
+    Education/etc. beyond HRA, subtracted before taxable income in
+    both regimes.
+-   **Monthly Salary Structure Engine** (see [Monthly Salary Structure
+    Engine](#monthly-salary-structure-engine-payroll-simulation) below
+    for the original design) - built as "Multi-Period Salary
+    Structure" in the HRA Calculator tab. Differs from the original
+    design in one way worth noting: instead of a fixed "two structure
+    blocks" model, it's a fully dynamic list (add/remove any number of
+    periods), driven by one reusable form rather than duplicated input
+    sections. HRA exemption is computed via the annual-aggregate
+    method from the summed Basic/HRA/Rent totals, not summed
+    period-by-period - a deliberate simplification for readability
+    (see the section's own caption for the tradeoff).
+-   **Section 234B/234C Advance Tax Interest** - not originally scoped
+    in this plan doc at all; added after encountering it independently
+    (via a real Income Tax e-Filing portal computation, not a document
+    review gap). Verified to the exact rupee against that real
+    computation - which caught a genuine bug: an initial "round
+    shortfall down to nearest ₹100" assumption (based on a
+    misapplied web source) was wrong. The actual rule rounds only the
+    final interest per instalment to the nearest rupee, with no
+    rounding of the shortfall itself.
 
 ## Future Features
 

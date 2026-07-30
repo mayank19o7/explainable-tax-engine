@@ -19,6 +19,9 @@ from tax_logic import (
     calculate_80g_deduction,
     calculate_80d_deduction,
     calculate_80tta_ttb_deduction,
+    calculate_self_occupied_property_income,
+    calculate_let_out_property_income,
+    calculate_house_property_income,
     calculate_cess,
     calculate_balance_tax_payable,
     calculate_87a_rebate,
@@ -457,6 +460,7 @@ with tab2:
                     min_value=0,
                     value=1419288,
                     key="full_basic",
+                    help="Should not be zero if you want to deduct 80CCD(2) Employer NPS contribution, which is a % of Basic.",
                 )
                 full_hra_received = st.number_input(
                     "HRA Received (₹, annual)",
@@ -466,17 +470,14 @@ with tab2:
                 )
             with fc2:
                 full_rent_paid = st.number_input(
-                    "Rent Paid (₹, annual)", min_value=0, value=285000, key="full_rent"
+                    "Rent Paid (₹, annual)", min_value=0, value=300000, key="full_rent"
                 )
                 full_is_metro = st.checkbox("Metro city", value=False, key="full_metro")
 
-        with st.container(border=True):
-            st.subheader(
-                "💳 Allowances u/s 11 (Earlier 10)",
-                help=(
-                    "Total of other eligible exempt allowances under Section 11. Do not include HRA. "
-                    "Like LTA, Transport, Children Education, etc."
-                ),
+        with st.expander("💳 Allowances u/s 11 (Earlier 10)", expanded=False):
+            st.caption(
+                "Total of other eligible exempt allowances under Section 11. "
+                "Do not include HRA. Like LTA, Transport, Children Education, etc."
             )
             allowances_u_s_11 = st.number_input(
                 "Allowances u/s 11 (₹, annual)",
@@ -487,13 +488,22 @@ with tab2:
 
         with st.container(border=True):
             st.subheader(
-                "🏦 Income from Other Sources",
-                help=(
-                    "Taxable in BOTH regimes. 80TTA/80TTB below (Old Regime "
-                    "only) covers Savings + Deposit interest only: non-seniors "
-                    "get 80TTA (savings only, ₹10,000 cap); seniors get 80TTB "
-                    "(savings + deposit, ₹50,000 cap) instead."
-                ),
+                "🏛️ Professional Tax",
+                help="State-level payroll tax, Old Regime only. Typically capped ~₹2,500/year.",
+            )
+            professional_tax = st.number_input(
+                "Professional Tax paid (₹, annual)",
+                min_value=0,
+                value=2400,
+                key="full_pt",
+            )
+
+        with st.expander("🏦 Income from Other Sources", expanded=False):
+            st.caption(
+                "Taxable in BOTH regimes. 80TTA/80TTB below (Old Regime "
+                "only) covers Savings + Deposit interest only: non-seniors "
+                "get 80TTA (savings only, ₹10,000 cap); seniors get 80TTB "
+                "(savings + deposit, ₹50,000 cap) instead."
             )
             os1, os2 = st.columns(2)
             with os1:
@@ -562,17 +572,172 @@ with tab2:
                         "get no 80TTA/80TTB deduction - only savings/deposit interest is eligible."
                     )
 
-        with st.container(border=True):
-            st.subheader(
-                "🏛️ Professional Tax",
-                help="State-level payroll tax, Old Regime only. Typically capped ~₹2,500/year.",
+        with st.expander("🏠 House Property Income", expanded=False):
+            st.caption(
+                "Self-occupied: no rent, but home loan interest gives "
+                "you a deductible loss. Let-out: rental income minus "
+                "municipal taxes, a flat 30% maintenance allowance, "
+                "and full interest - taxable in both regimes, but "
+                "loss set-off against your other income is Old "
+                "Regime only (capped at ₹2L/year)."
             )
-            professional_tax = st.number_input(
-                "Professional Tax paid (₹, annual)",
-                min_value=0,
-                value=2500,
-                key="full_pt",
+            st.caption(
+                "Simplified: uses actual rent received (not 'expected "
+                "rent' comparisons), doesn't auto-detect a 3rd+ "
+                "self-occupied property as deemed let-out, and doesn't "
+                "split pre-construction interest into 5 instalments."
             )
+
+            if "house_properties" not in st.session_state:
+                st.session_state.house_properties = []
+
+            with st.container(border=True):
+                st.markdown("**➕ Add a Property**")
+                hp_type = st.radio(
+                    "Type",
+                    ["Self-Occupied", "Let-Out"],
+                    key="hp_form_type",
+                    horizontal=True,
+                )
+                if hp_type == "Self-Occupied":
+                    hp_interest = st.number_input(
+                        "Home Loan Interest Paid (₹, annual)",
+                        min_value=0,
+                        key="hp_form_interest",
+                    )
+                    hp_completed_5yr = st.checkbox(
+                        "Construction completed within 5 years of taking the loan",
+                        value=True,
+                        key="hp_form_completed",
+                        help="If unchecked (or a pre-1999 loan, or a repair/renovation "
+                        "loan), the deduction cap drops from ₹2,00,000 to ₹30,000.",
+                    )
+                    if st.button("➕ Add Property", key="hp_add_sop"):
+                        st.session_state.house_properties.append(
+                            {
+                                "type": "self_occupied",
+                                "interest_paid": hp_interest,
+                                "construction_completed_within_5_years": hp_completed_5yr,
+                            }
+                        )
+                        st.rerun()
+                else:
+                    hpc1, hpc2, hpc3 = st.columns(3)
+                    hp_rent = hpc1.number_input(
+                        "Annual Rent Received (₹)", min_value=0, key="hp_form_rent"
+                    )
+                    hp_muni_tax = hpc2.number_input(
+                        "Municipal Taxes Paid (₹, annual)",
+                        min_value=0,
+                        key="hp_form_muni",
+                    )
+                    hp_interest_lop = hpc3.number_input(
+                        "Home Loan Interest Paid (₹, annual)",
+                        min_value=0,
+                        key="hp_form_interest_lop",
+                    )
+                    if st.button("➕ Add Property", key="hp_add_lop"):
+                        st.session_state.house_properties.append(
+                            {
+                                "type": "let_out",
+                                "annual_rent_received": hp_rent,
+                                "municipal_taxes_paid": hp_muni_tax,
+                                "interest_paid": hp_interest_lop,
+                            }
+                        )
+                        st.rerun()
+
+            if st.session_state.house_properties:
+                hp_rows = []
+                for i, p in enumerate(st.session_state.house_properties):
+                    if p["type"] == "self_occupied":
+                        income_old = calculate_self_occupied_property_income(
+                            p["interest_paid"],
+                            p["construction_completed_within_5_years"],
+                            is_new_regime=False,
+                        )
+                        income_new = calculate_self_occupied_property_income(
+                            p["interest_paid"],
+                            p["construction_completed_within_5_years"],
+                            is_new_regime=True,
+                        )
+                        hp_rows.append(
+                            {
+                                "#": i,
+                                "Type": "Self-Occupied",
+                                "Interest": p["interest_paid"],
+                                "Income (Old)": income_old,
+                                "Income (New)": income_new,
+                            }
+                        )
+                    else:
+                        income = calculate_let_out_property_income(
+                            p["annual_rent_received"],
+                            p["municipal_taxes_paid"],
+                            p["interest_paid"],
+                        )
+                        hp_rows.append(
+                            {
+                                "#": i,
+                                "Type": "Let-Out",
+                                "Interest": p["interest_paid"],
+                                "Income (Old)": income,
+                                "Income (New)": income,
+                            }
+                        )
+
+                st.dataframe(
+                    hp_rows,
+                    column_config={
+                        "Interest": st.column_config.NumberColumn(format="₹%d"),
+                        "Income (Old)": st.column_config.NumberColumn(format="₹%d"),
+                        "Income (New)": st.column_config.NumberColumn(format="₹%d"),
+                    },
+                    hide_index=True,
+                    width="stretch",
+                )
+
+                hp_remove_idx = st.selectbox(
+                    "Remove a property",
+                    options=list(range(len(st.session_state.house_properties))),
+                    format_func=lambda i: f"#{i} - {hp_rows[i]['Type']}",
+                    key="hp_remove_select",
+                )
+                if st.button("🗑 Remove Selected Property"):
+                    st.session_state.house_properties.pop(hp_remove_idx)
+                    st.rerun()
+
+                hp_result_old = calculate_house_property_income(
+                    st.session_state.house_properties, is_new_regime=False
+                )
+                hp_result_new = calculate_house_property_income(
+                    st.session_state.house_properties, is_new_regime=True
+                )
+
+                hpr1, hpr2 = st.columns(2)
+                with hpr1:
+                    st.metric(
+                        "Old Regime - Set off against other income",
+                        f"₹{hp_result_old['set_off_against_other_income']:,.0f}",
+                    )
+                    if hp_result_old["carried_forward_loss"] < 0:
+                        st.caption(
+                            f"₹{-hp_result_old['carried_forward_loss']:,.0f} carried forward "
+                            f"(exceeds the ₹2L/year set-off limit)"
+                        )
+                with hpr2:
+                    st.metric(
+                        "New Regime - Set off against other income",
+                        f"₹{hp_result_new['set_off_against_other_income']:,.0f}",
+                    )
+                    if hp_result_new["total_house_property_income"] < 0:
+                        st.caption(
+                            f"₹{-hp_result_new['total_house_property_income']:,.0f} loss - "
+                            f"quarantined, not usable against other income, no carry-forward"
+                        )
+            else:
+                hp_result_old = {"set_off_against_other_income": 0}
+                hp_result_new = {"set_off_against_other_income": 0}
 
         with st.container(border=True):
             st.subheader(
@@ -612,7 +777,12 @@ with tab2:
         with st.container(border=True):
             st.subheader(
                 "🏢 Section 80CCD(2) - Employer NPS (allowed in BOTH regimes)",
-                help="Employer's NPS contribution. Old Regime: 14% (Govt) / 10% (private) of Basic. New Regime: 14% for everyone.",
+                help=(
+                    "Employer's NPS contribution. Old Regime: 14% (Govt) / 10% "
+                    "(private) of Basic. New Regime: 14% for everyone. Some "
+                    "employers cap this against Basic+DA instead of Basic "
+                    "alone, which can cause a small gap vs your Form16."
+                ),
             )
             full_is_govt_employee = st.checkbox(
                 "I am a Central/State Government employee",
@@ -643,15 +813,16 @@ with tab2:
                     key="full_employer_nps_manual",
                 )
 
-        with st.container(border=True):
-            st.subheader(
-                "🎗️ Section 80G - Donations (Old Regime only)",
-                help="Donations to eligible charities. No cap in this simplified 100%-deductible category.",
+        with st.expander(
+            "🎗️ Section 80G - Donations (Old Regime only)", expanded=False
+        ):
+            st.caption(
+                "Donations to eligible charities. No cap in this simplified 100%-deductible category."
             )
             full_donation = st.number_input(
                 "Donation amount (₹, annual)",
                 min_value=0,
-                value=550,
+                value=600,
                 key="full_donation",
             )
 
@@ -705,25 +876,6 @@ with tab2:
                         f"₹{full_premium_parents - limit_parents:,.0f} gets no benefit."
                     )
 
-        with st.container(border=True):
-            st.subheader(
-                "💵 Tax Already Paid (TDS / Advance Tax)",
-                help=(
-                    "Tax already deducted by your employer (Form16) or paid as "
-                    "advance tax during the year - typically based on whichever "
-                    "regime/declarations you told your employer, which may not "
-                    "match your final numbers here (e.g. undeclared Other Source "
-                    "income). Used below to show what's still payable, or "
-                    "refundable, at ITR filing under each regime."
-                ),
-            )
-            tax_already_paid = st.number_input(
-                "Tax Already Paid (₹, annual)",
-                min_value=0,
-                value=0,
-                key="full_tax_paid",
-            )
-
     # Old Regime: everything applies
     hra_exemption = calculate_hra_exemption(
         full_basic, full_hra_received, full_rent_paid, full_is_metro
@@ -746,6 +898,7 @@ with tab2:
         standard_deduction=full_tax_rules["standard_deduction_old"],
         allowances_u_s_11=allowances_u_s_11,
         other_source_income=other_source_income,
+        house_property_income=hp_result_old["set_off_against_other_income"],
         professional_tax=professional_tax,
         hra_exemption=hra_exemption,
         deduction_80c=deduction_80c,
@@ -766,6 +919,7 @@ with tab2:
         allowances_u_s_11=allowances_u_s_11,
         standard_deduction=full_tax_rules["standard_deduction_new"],
         other_source_income=other_source_income,
+        house_property_income=hp_result_new["set_off_against_other_income"],
         deduction_80ccd_2=deduction_80ccd_2_new,
     )
     tax_new = calculate_new_regime_tax(taxable_income_new, fiscal_year=full_fiscal_year)
@@ -802,9 +956,6 @@ with tab2:
     net_tax_old = tax_plus_surcharge_old + cess_old
     cess_new = calculate_cess(tax_plus_surcharge_new)
     net_tax_new = tax_plus_surcharge_new + cess_new
-
-    balance_old = calculate_balance_tax_payable(net_tax_old, tax_already_paid)
-    balance_new = calculate_balance_tax_payable(net_tax_new, tax_already_paid)
 
     NOT_APPLICABLE = "⛔ Not Applicable"
 
@@ -865,6 +1016,31 @@ with tab2:
     with right_col:
         st.subheader("🧾 Regime Comparison")
 
+        def running_total_row(label, old_val, new_val):
+            """
+            A 'subtotal so far' row - visually distinct (italic, blue
+            tint, → prefix) from regular line items, so it reads as a
+            checkpoint in the cascade (Gross Salary -> after Income ->
+            Taxable Income) rather than another deduction to scan.
+            """
+            label_col, old_col, new_col = st.columns([1.5, 1, 1])
+            style = (
+                "font-size:0.88rem; font-style:italic; text-align:center; "
+                "color:#60a5fa; padding:4px; background-color:rgba(59,130,246,0.08); "
+                "border-radius:4px;"
+            )
+            label_col.markdown(
+                f"<div style='font-size:0.88rem; font-style:italic; padding:4px; "
+                f"color:#60a5fa;'>→ {label}</div>",
+                unsafe_allow_html=True,
+            )
+            old_col.markdown(
+                f"<div style='{style}'>₹{old_val:,.0f}</div>", unsafe_allow_html=True
+            )
+            new_col.markdown(
+                f"<div style='{style}'>₹{new_val:,.0f}</div>", unsafe_allow_html=True
+            )
+
         with st.container(border=True):
             header_label, header_old, header_new = st.columns([1.5, 1, 1])
             header_old.markdown(
@@ -876,6 +1052,8 @@ with tab2:
                 unsafe_allow_html=True,
             )
 
+            running_total_row("Gross Salary", gross_salary, gross_salary)
+
             section_header("💰 Income")
             comparison_row(
                 "Standard Deduction",
@@ -886,6 +1064,33 @@ with tab2:
                 comparison_row(
                     "Other Source Income", other_source_income, other_source_income
                 )
+            if (
+                hp_result_old["set_off_against_other_income"] != 0
+                or hp_result_new["set_off_against_other_income"] != 0
+            ):
+                comparison_row(
+                    "House Property Income",
+                    hp_result_old["set_off_against_other_income"],
+                    hp_result_new["set_off_against_other_income"],
+                )
+
+            income_after_std_deduction_old = (
+                gross_salary
+                + other_source_income
+                + hp_result_old["set_off_against_other_income"]
+                - full_tax_rules["standard_deduction_old"]
+            )
+            income_after_std_deduction_new = (
+                gross_salary
+                + other_source_income
+                + hp_result_new["set_off_against_other_income"]
+                - full_tax_rules["standard_deduction_new"]
+            )
+            running_total_row(
+                "Income after Standard Deduction",
+                income_after_std_deduction_old,
+                income_after_std_deduction_new,
+            )
 
             section_header("📉 Exemptions & Deductions")
             comparison_row("Professional Tax", professional_tax, 0, new_ok=False)
@@ -926,37 +1131,174 @@ with tab2:
 
             comparison_row("Net Tax Payable", net_tax_old, net_tax_new, emphasize=True)
 
-            if tax_already_paid > 0:
-                section_header("💵 ITR Settlement")
-                comparison_row(
-                    "Tax Already Paid (TDS)", tax_already_paid, tax_already_paid
+            section_header("💵 ITR Settlement")
+            st.caption(
+                "Tax already deducted by your employer (Form16) or paid as "
+                "advance tax - typically based on whichever regime/declarations "
+                "you told your employer, which may not match your final "
+                "numbers here (e.g. undeclared Other Source income)."
+            )
+            tax_already_paid = st.number_input(
+                "Tax Already Paid (₹, annual)",
+                min_value=0,
+                value=0,
+                key="full_tax_paid",
+            )
+            balance_old = calculate_balance_tax_payable(net_tax_old, tax_already_paid)
+            balance_new = calculate_balance_tax_payable(net_tax_new, tax_already_paid)
+
+            balance_label_col, bc1, bc2 = st.columns([2, 1, 1])
+
+            def balance_box(balance):
+                rounded = round(
+                    balance
+                )  # avoid float noise (-0.2) misreading as Refund
+                if rounded > 0:
+                    status, amount = "Payable", rounded
+                    bg, fg = "rgba(239,68,68,0.15)", "#f87171"
+                elif rounded < 0:
+                    status, amount = "Refund", -rounded
+                    bg, fg = "rgba(34,197,94,0.15)", "#4ade80"
+                else:
+                    status, amount = "Settled", 0
+                    bg, fg = "rgba(59,130,246,0.15)", "#60a5fa"
+                return (
+                    f"<div style='background-color:{bg}; color:{fg}; "
+                    f"border-radius:8px; padding:8px 6px; text-align:center; "
+                    f"line-height:1.3;'>"
+                    f"<div style='font-size:0.75rem; opacity:0.85;'>{status}</div>"
+                    f"<div style='font-size:1rem; font-weight:700;'>₹{amount:,.0f}</div>"
+                    f"</div>"
                 )
-                balance_label_col, bc1, bc2 = st.columns([2, 1, 1])
 
-                def balance_box(balance):
-                    rounded = round(
-                        balance
-                    )  # avoid float noise (-0.2) misreading as Refund
-                    if rounded > 0:
-                        status, amount = "Payable", rounded
-                        bg, fg = "rgba(239,68,68,0.15)", "#f87171"
-                    elif rounded < 0:
-                        status, amount = "Refund", -rounded
-                        bg, fg = "rgba(34,197,94,0.15)", "#4ade80"
-                    else:
-                        status, amount = "Settled", 0
-                        bg, fg = "rgba(59,130,246,0.15)", "#60a5fa"
-                    return (
-                        f"<div style='background-color:{bg}; color:{fg}; "
-                        f"border-radius:8px; padding:8px 6px; text-align:center; "
-                        f"line-height:1.3;'>"
-                        f"<div style='font-size:0.75rem; opacity:0.85;'>{status}</div>"
-                        f"<div style='font-size:1rem; font-weight:700;'>₹{amount:,.0f}</div>"
-                        f"</div>"
-                    )
+            balance_label_col.markdown(
+                "<div style='padding-top:8px;'><b>Balance</b></div>",
+                unsafe_allow_html=True,
+            )
+            bc1.markdown(balance_box(balance_old), unsafe_allow_html=True)
+            bc2.markdown(balance_box(balance_new), unsafe_allow_html=True)
 
-                bc1.markdown(balance_box(balance_old), unsafe_allow_html=True)
-                bc2.markdown(balance_box(balance_new), unsafe_allow_html=True)
+            section_header("⏰ Advance Tax Interest")
+            st.caption("Mandatory if tax after TDS is ₹10,000+ (Section 208).")
+
+            adv_is_senior_exempt = st.checkbox(
+                "Senior citizen (60+), no business income - exempt",
+                value=(full_age_category != AGE_CATEGORY_BELOW_60),
+                key="adv_senior_exempt",
+                help="Section 207: fully exempt from advance tax regardless of amount.",
+            )
+
+            assessed_tax_old = max(0, round(net_tax_old - tax_already_paid))
+            assessed_tax_new = max(0, round(net_tax_new - tax_already_paid))
+
+            if adv_is_senior_exempt:
+                st.info("Exempt under Section 207 - no interest applies.")
+                interest_old = interest_new = 0
+            elif (
+                assessed_tax_old < ADVANCE_TAX_THRESHOLD
+                and assessed_tax_new < ADVANCE_TAX_THRESHOLD
+            ):
+                st.success("Below ₹10,000 threshold - no obligation.")
+                interest_old = interest_new = 0
+            else:
+                st.caption("Cumulative advance tax paid by each date:")
+                qc1, qc2, qc3, qc4 = st.columns(4)
+                paid_jun = qc1.number_input(
+                    "15 Jun", min_value=0, value=0, key="adv_jun"
+                )
+                paid_sep = qc2.number_input(
+                    "15 Sep",
+                    min_value=0,
+                    value=0,
+                    key="adv_sep",
+                    help="Cumulative total paid by this date, not just this quarter's payment.",
+                )
+                paid_dec = qc3.number_input(
+                    "15 Dec",
+                    min_value=0,
+                    value=0,
+                    key="adv_dec",
+                    help="Cumulative total paid by this date.",
+                )
+                paid_mar = qc4.number_input(
+                    "15 Mar",
+                    min_value=0,
+                    value=0,
+                    key="adv_mar",
+                    help="Cumulative total paid by this date.",
+                )
+                cumulative_paid = {
+                    "15 Jun": paid_jun,
+                    "15 Sep": paid_sep,
+                    "15 Dec": paid_dec,
+                    "15 Mar": paid_mar,
+                }
+
+                fy_start_year = int(full_fiscal_year.split(" ")[1].split("-")[0])
+                assessment_year_start = date(fy_start_year + 1, 4, 1)
+                payment_date = st.date_input(
+                    "Return filed / balance tax paid on",
+                    value=date(fy_start_year + 1, 7, 31),
+                    min_value=assessment_year_start,
+                    key="adv_payment_date",
+                    help="Section 234B interest accrues monthly from 1 April "
+                    "of the assessment year until this date.",
+                )
+                months_elapsed = months_elapsed_since(
+                    assessment_year_start, payment_date
+                )
+
+                result_234b_old = calculate_234b_interest(
+                    assessed_tax_old, paid_mar, months_elapsed
+                )
+                result_234c_old = calculate_234c_interest(
+                    assessed_tax_old, cumulative_paid
+                )
+                result_234b_new = calculate_234b_interest(
+                    assessed_tax_new, paid_mar, months_elapsed
+                )
+                result_234c_new = calculate_234c_interest(
+                    assessed_tax_new, cumulative_paid
+                )
+
+                interest_old = (
+                    result_234b_old["interest"] + result_234c_old["total_interest"]
+                )
+                interest_new = (
+                    result_234b_new["interest"] + result_234c_new["total_interest"]
+                )
+
+                comparison_row(
+                    "234B Interest",
+                    result_234b_old["interest"],
+                    result_234b_new["interest"],
+                )
+                comparison_row(
+                    "234C Interest",
+                    result_234c_old["total_interest"],
+                    result_234c_new["total_interest"],
+                )
+
+            comparison_row("Total Interest", interest_old, interest_new)
+
+            st.divider()
+            comparison_row(
+                "Total Tax + Interest",
+                net_tax_old + interest_old,
+                net_tax_new + interest_new,
+                emphasize=True,
+            )
+
+            st.markdown("<div style='padding-top:8px;'></div>", unsafe_allow_html=True)
+            final_balance_old = (net_tax_old + interest_old) - tax_already_paid
+            final_balance_new = (net_tax_new + interest_new) - tax_already_paid
+            final_balance_label_col, fbc1, fbc2 = st.columns([2, 1, 1])
+            final_balance_label_col.markdown(
+                "<div style='padding-top:8px;'><b>Final Balance</b></div>",
+                unsafe_allow_html=True,
+            )
+            fbc1.markdown(balance_box(final_balance_old), unsafe_allow_html=True)
+            fbc2.markdown(balance_box(final_balance_new), unsafe_allow_html=True)
 
             section_header("")
             if net_tax_old < net_tax_new:
@@ -969,144 +1311,3 @@ with tab2:
                 )
             else:
                 st.info("Both regimes result in the same tax.")
-
-        st.caption(
-            "87A Rebate has marginal relief just above ₹5L (Old) / ₹12L (New) taxable income. "
-            "Surcharge (income > ₹50L) also has marginal relief per threshold; New Regime caps at 25%, "
-            "Old Regime adds a 37% slab above ₹5Cr. 80CCD(2) assumes 14% (Govt) / 10% (private) of Basic "
-            "under Old Regime and 14% for everyone under New Regime - some employers use a different base "
-            "(e.g. Basic+DA), which can cause a small gap vs your Form16."
-        )
-
-    st.divider()
-    st.subheader("⏰ Advance Tax Interest (Sections 234B & 234C)")
-    st.caption(
-        "If your tax liability after TDS is ₹10,000 or more (Section 208), "
-        "you're required to pay tax in quarterly instalments during the "
-        "year, not just at filing time. Section 234B charges interest if "
-        "you underpaid overall; Section 234C charges interest if you "
-        "missed a quarterly checkpoint, even if you paid the full amount "
-        "by year-end."
-    )
-
-    adv_col1, adv_col2 = st.columns(2)
-    adv_regime_choice = adv_col1.selectbox(
-        "Which regime's numbers to use?",
-        ["Old Regime", "New Regime"],
-        index=0 if net_tax_old <= net_tax_new else 1,
-        key="adv_regime_choice",
-    )
-    adv_is_senior_exempt = adv_col2.checkbox(
-        "I'm a resident senior citizen (60+) with no business/professional income",
-        value=(full_age_category != AGE_CATEGORY_BELOW_60),
-        key="adv_senior_exempt",
-        help="Section 207 proviso: such taxpayers are fully exempt from "
-        "the advance tax requirement, regardless of tax amount.",
-    )
-
-    selected_net_tax = net_tax_old if adv_regime_choice == "Old Regime" else net_tax_new
-    assessed_tax = max(0, round(selected_net_tax - tax_already_paid))
-
-    if adv_is_senior_exempt:
-        st.info(
-            "Exempt from advance tax under Section 207 - no 234B/234C "
-            "interest applies regardless of tax amount."
-        )
-    elif assessed_tax < ADVANCE_TAX_THRESHOLD:
-        st.success(
-            f"No advance tax obligation - tax liability after TDS "
-            f"(₹{assessed_tax:,.0f}) is below the ₹10,000 threshold."
-        )
-    else:
-        st.write(
-            f"**Tax liability after TDS (assessed tax): ₹{assessed_tax:,.0f}** "
-            f"- advance tax is mandatory."
-        )
-
-        st.markdown("**Cumulative Advance Tax Paid by each date**")
-        qc1, qc2, qc3, qc4 = st.columns(4)
-        paid_jun = qc1.number_input(
-            "By 15 Jun (₹)", min_value=0, value=0, key="adv_jun"
-        )
-        paid_sep = qc2.number_input(
-            "By 15 Sep (₹, cumulative)", min_value=0, value=0, key="adv_sep"
-        )
-        paid_dec = qc3.number_input(
-            "By 15 Dec (₹, cumulative)", min_value=0, value=0, key="adv_dec"
-        )
-        paid_mar = qc4.number_input(
-            "By 15 Mar (₹, cumulative)", min_value=0, value=0, key="adv_mar"
-        )
-        cumulative_paid = {
-            "15 Jun": paid_jun,
-            "15 Sep": paid_sep,
-            "15 Dec": paid_dec,
-            "15 Mar": paid_mar,
-        }
-
-        # Derive 1 April of the assessment year from the selected FY label
-        # (e.g. "FY 2025-26" -> FY starts calendar year 2025 -> AY starts
-        # 1 April 2026, the day immediately after the FY ends).
-        fy_start_year = int(full_fiscal_year.split(" ")[1].split("-")[0])
-        assessment_year_start = date(fy_start_year + 1, 4, 1)
-
-        payment_date = st.date_input(
-            "Date you paid the balance tax / filed your return",
-            value=date(fy_start_year + 1, 7, 31),
-            min_value=assessment_year_start,
-            key="adv_payment_date",
-            help="Used to calculate how many months of 234B interest "
-            "have accrued, from 1 April of the assessment year.",
-        )
-        months_elapsed = months_elapsed_since(assessment_year_start, payment_date)
-
-        result_234b = calculate_234b_interest(assessed_tax, paid_mar, months_elapsed)
-        result_234c = calculate_234c_interest(assessed_tax, cumulative_paid)
-
-        st.markdown("**Section 234C - Instalment-by-instalment**")
-        c234_rows = [
-            {
-                "Instalment": row["installment"],
-                "Shortfall": row["shortfall"],
-                "Months": row["months"],
-                "Interest": row["interest"],
-            }
-            for row in result_234c["breakdown"]
-        ]
-        st.dataframe(
-            c234_rows,
-            column_config={
-                "Shortfall": st.column_config.NumberColumn(format="₹%d"),
-                "Interest": st.column_config.NumberColumn(format="₹%d"),
-            },
-            hide_index=True,
-            width="stretch",
-        )
-
-        st.markdown("**Section 234B - Year-end shortfall**")
-        if result_234b["applicable"]:
-            st.write(
-                f"Total advance tax paid by 31 Mar (₹{paid_mar:,.0f}) is less than "
-                f"90% of assessed tax (₹{0.90 * assessed_tax:,.0f}). "
-                f"Shortfall: ₹{result_234b['shortfall']:,.0f}, "
-                f"for {months_elapsed} month(s) = **₹{result_234b['interest']:,.0f}**"
-            )
-        else:
-            st.write(
-                "Not applicable - at least 90% of assessed tax paid as advance tax."
-            )
-
-        total_interest = result_234b["interest"] + result_234c["total_interest"]
-        st.markdown(
-            f"<div style='background-color:rgba(239,68,68,0.12); border-radius:8px; "
-            f"padding:16px; text-align:center; margin-top:8px;'>"
-            f"<div style='font-size:0.85rem; color:gray;'>Total Interest (234B + 234C)</div>"
-            f"<div style='font-size:1.8rem; font-weight:700; color:#f87171;'>"
-            f"₹{total_interest:,.0f}</div></div>",
-            unsafe_allow_html=True,
-        )
-        st.caption(
-            "Simplified: doesn't account for capital gains/lottery/new-business "
-            "income exemptions from 234C, which have special timing rules of "
-            "their own."
-        )

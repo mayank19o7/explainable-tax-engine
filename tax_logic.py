@@ -110,7 +110,7 @@ TAX_RULES_BY_YEAR["FY 2026-27"] = {
 
 # Dropdown options, oldest to newest.
 TAX_YEARS = list(TAX_RULES_BY_YEAR.keys())
-DEFAULT_TAX_YEAR = "FY 2026-27"  # current FY as of July 2026
+DEFAULT_TAX_YEAR = "FY 2025-26"  # current AY
 
 
 def get_tax_rules(fiscal_year: str) -> dict:
@@ -473,6 +473,7 @@ def compute_taxable_income(
     standard_deduction: float,
     allowances_u_s_11: float = 0,
     other_source_income: float = 0,
+    house_property_income: float = 0,
     professional_tax: float = 0,
     hra_exemption: float = 0,
     deduction_80c: float = 0,
@@ -495,6 +496,13 @@ def compute_taxable_income(
     interest income - Old Regime only, so callers should pass 0 for
     New Regime.
 
+    `house_property_income` can be POSITIVE (net rental income after
+    deductions) or NEGATIVE (a loss, e.g. from self-occupied home loan
+    interest) - adding it handles both directions. Callers are
+    responsible for applying the regime-specific set-off cap first
+    (see calculate_house_property_income()) - this function just adds
+    whatever final figure it's given.
+
     All default to 0 so you can call this for New Regime with just
     gross_salary, standard_deduction, other_source_income (still
     taxable), and deduction_80ccd_2 (the one deduction New Regime
@@ -503,6 +511,7 @@ def compute_taxable_income(
     taxable = (
         gross_salary
         + other_source_income
+        + house_property_income
         - standard_deduction
         - professional_tax
         - hra_exemption
@@ -612,6 +621,140 @@ def calculate_80tta_ttb_deduction(
 
 
 # ---------------------------------------------------------------
+# House Property income - Section 24(b) home loan interest
+# ---------------------------------------------------------------
+# Self-Occupied Property (SOP): Annual Value is NIL (you don't pay
+# yourself rent), so the only thing that happens is an interest
+# deduction, which turns into a LOSS since there's no income to net
+# it against. The cap depends on whether construction finished within
+# 5 years of taking the loan.
+LIMIT_24B_SOP_FULL = 200000  # construction completed within 5 years
+LIMIT_24B_SOP_DELAYED = (
+    30000  # not completed within 5 years, pre-1999 loan, or a repair/renovation loan
+)
+
+# Section 71(3A): a house property LOSS (from any combination of
+# properties) can only offset up to this much of your OTHER income
+# (salary, other sources, etc.) in a single year - Old Regime only.
+# Any loss beyond this carries forward up to 8 assessment years,
+# settable only against future house property income.
+LIMIT_HOUSE_PROPERTY_LOSS_SETOFF = 200000
+
+# Let-Out Property (LOP): flat maintenance allowance regardless of
+# actual expenses, applied to Net Annual Value (rent minus municipal
+# taxes) before interest is deducted.
+LET_OUT_STANDARD_DEDUCTION_RATE = 0.30
+
+
+def calculate_self_occupied_property_income(
+    interest_paid: float,
+    construction_completed_within_5_years: bool,
+    is_new_regime: bool,
+) -> float:
+    """
+    Self-occupied property: Annual Value is NIL, so income = -(interest
+    deduction claimed). Always <= 0 (a loss or zero, never positive).
+
+    New Regime disallows this deduction ENTIRELY - not capped lower,
+    just not available at all. Old Regime caps at ₹2,00,000 if
+    construction finished within 5 years of the loan, else ₹30,000.
+    """
+    if is_new_regime:
+        return 0.0
+    cap = (
+        LIMIT_24B_SOP_FULL
+        if construction_completed_within_5_years
+        else LIMIT_24B_SOP_DELAYED
+    )
+    return -round(min(interest_paid, cap), 2)
+
+
+def calculate_let_out_property_income(
+    annual_rent_received: float,
+    municipal_taxes_paid: float,
+    interest_paid: float,
+) -> float:
+    """
+    Let-out property: Gross Annual Value (simplified here to actual
+    rent received/receivable - real law technically compares this
+    against "expected rent" based on municipal/fair/standard rent in
+    some cases, which we're not modeling) minus municipal taxes gives
+    Net Annual Value; minus a flat 30% standard deduction (regardless
+    of actual maintenance spend); minus the FULL interest paid, with
+    NO cap - unlike self-occupied property, this applies identically
+    in both regimes, since it's an expense against rental income, not
+    a personal deduction. Can be negative (a loss).
+    """
+    gross_annual_value = annual_rent_received
+    net_annual_value = gross_annual_value - municipal_taxes_paid
+    standard_deduction = LET_OUT_STANDARD_DEDUCTION_RATE * net_annual_value
+    income = net_annual_value - standard_deduction - interest_paid
+    return round(income, 2)
+
+
+def calculate_house_property_income(properties: list, is_new_regime: bool) -> dict:
+    """
+    Aggregates income/loss across all house properties, then applies
+    the regime-specific rule for how much of a NET LOSS can actually
+    reduce your other income this year.
+
+    `properties`: list of dicts, each either
+      {"type": "self_occupied", "interest_paid": ..., "construction_completed_within_5_years": bool}
+      or
+      {"type": "let_out", "annual_rent_received": ..., "municipal_taxes_paid": ..., "interest_paid": ...}
+
+    Returns a dict with:
+      - total_house_property_income: the raw aggregate (can be negative)
+      - set_off_against_other_income: what actually flows into taxable
+        income (may be capped/zeroed depending on regime - THIS is
+        what callers should pass to compute_taxable_income())
+      - carried_forward_loss: the portion NOT usable this year
+        (Old Regime only - New Regime loss is simply forfeited, not
+        carried forward, per Section 115BAC restrictions)
+    """
+    total_income = 0.0
+    for p in properties:
+        if p["type"] == "self_occupied":
+            total_income += calculate_self_occupied_property_income(
+                p["interest_paid"],
+                p["construction_completed_within_5_years"],
+                is_new_regime,
+            )
+        else:
+            total_income += calculate_let_out_property_income(
+                p["annual_rent_received"], p["municipal_taxes_paid"], p["interest_paid"]
+            )
+    total_income = round(total_income, 2)
+
+    if total_income >= 0:
+        return {
+            "total_house_property_income": total_income,
+            "set_off_against_other_income": total_income,
+            "carried_forward_loss": 0.0,
+        }
+
+    if is_new_regime:
+        # New Regime: a house property loss cannot reduce other income
+        # AND does not carry forward - it's simply not usable.
+        return {
+            "total_house_property_income": total_income,
+            "set_off_against_other_income": 0.0,
+            "carried_forward_loss": 0.0,
+        }
+
+    # Old Regime: up to ₹2,00,000 of loss offsets other income this
+    # year; anything beyond that carries forward (not further modeled
+    # here - just reported so it isn't silently lost from view).
+    set_off = max(total_income, -LIMIT_HOUSE_PROPERTY_LOSS_SETOFF)
+    carried_forward = total_income - set_off
+    return {
+        "total_house_property_income": total_income,
+        "set_off_against_other_income": round(set_off, 2),
+        "carried_forward_loss": round(carried_forward, 2),
+    }
+
+
+# ---------------------------------------------------------------
 # Advance Tax interest - Sections 234B and 234C
 # ---------------------------------------------------------------
 # Section 208: advance tax is mandatory only if total tax liability
@@ -635,16 +778,6 @@ INSTALLMENT_SCHEDULE_234C = [
     ("15 Dec", 0.75, 0.75, 3),
     ("15 Mar", 1.00, 1.00, 1),
 ]
-
-
-def round_down_to_nearest_100(amount: float) -> float:
-    """
-    Rule 119A: the amount on which 234B/234C interest is calculated
-    is rounded DOWN to the nearest ₹100 first (not the usual "round
-    half up to nearest 10" used elsewhere in this file - this is a
-    different, coarser rule specific to interest calculations).
-    """
-    return (int(amount) // 100) * 100
 
 
 def months_elapsed_since(start_date, end_date) -> int:
@@ -672,13 +805,20 @@ def calculate_234b_interest(
     still owed at the start of the year that should have been paid
     as advance tax). Interest = 1% per month (simple) on the shortfall,
     from 1 April of the assessment year until the date of payment.
+
+    NOTE: the shortfall itself is NOT rounded down to the nearest ₹100
+    (an earlier version of this function incorrectly did this, based
+    on a misapplied reading of Rule 119A). Verified against the actual
+    Income Tax e-Filing portal's own computation on a real return: only
+    the FINAL interest amount is rounded, to the nearest rupee - the
+    shortfall is used exactly as computed.
     """
     if advance_tax_paid >= 0.90 * assessed_tax:
         return {"applicable": False, "shortfall": 0, "interest": 0}
 
-    shortfall = round_down_to_nearest_100(assessed_tax - advance_tax_paid)
-    interest = round(shortfall * 0.01 * months_elapsed, 2)
-    return {"applicable": True, "shortfall": shortfall, "interest": interest}
+    shortfall = assessed_tax - advance_tax_paid
+    interest = round(shortfall * 0.01 * months_elapsed)
+    return {"applicable": True, "shortfall": round(shortfall, 2), "interest": interest}
 
 
 def calculate_234c_interest(tax_due: float, cumulative_paid: dict) -> dict:
@@ -692,9 +832,16 @@ def calculate_234c_interest(tax_due: float, cumulative_paid: dict) -> dict:
     payment).
 
     Returns a breakdown per installment plus the total interest.
+
+    NOTE: like 234B, the shortfall for each installment is NOT rounded
+    down to the nearest ₹100 - only each installment's INTEREST is
+    rounded, individually, to the nearest rupee, before summing.
+    Verified against a real e-Filing portal computation: summing first
+    and rounding once at the end gives a total ₹1 off from the
+    portal's actual figure - rounding per-installment is what matches.
     """
     breakdown = []
-    total_interest = 0.0
+    total_interest = 0
 
     for label, trigger_pct, target_pct, months in INSTALLMENT_SCHEDULE_234C:
         paid_so_far = cumulative_paid.get(label, 0)
@@ -702,14 +849,13 @@ def calculate_234c_interest(tax_due: float, cumulative_paid: dict) -> dict:
         target_amount = target_pct * tax_due
 
         if paid_so_far < trigger_amount:
-            shortfall = round_down_to_nearest_100(target_amount - paid_so_far)
-            shortfall = max(0, shortfall)  # in case rounding produces a tiny negative
-            interest = round(shortfall * 0.01 * months, 2)
+            shortfall = max(0, target_amount - paid_so_far)
+            interest = round(shortfall * 0.01 * months)  # rounded HERE, per installment
             total_interest += interest
             breakdown.append(
                 {
                     "installment": label,
-                    "shortfall": shortfall,
+                    "shortfall": round(shortfall, 2),
                     "months": months,
                     "interest": interest,
                 }
@@ -823,7 +969,7 @@ if __name__ == "__main__":
 
     print("Section 288A Rounding (round taxable income to nearest ₹10):")
     for amount in [2372394, 2372395, 2372396]:
-        print(f"  ₹{amount:,} -> ₹{round_to_nearest_10(amount):,}")
+        print(f"  ₹{amount:,} -> ₹{round_up_to_10(amount):,}")
 
     print("Section 87A Rebate (expect zero tax at the threshold):")
     income_new = 1200000

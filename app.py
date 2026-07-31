@@ -107,7 +107,7 @@ with tab1:
     if "hraform_start_month" not in st.session_state:
         st.session_state["hraform_start_month"] = "Apr"
     if "hraform_num_months" not in st.session_state:
-        st.session_state["hraform_num_months"] = 1
+        st.session_state["hraform_num_months"] = 12
 
     with st.container(border=True):
         st.markdown("**➕ Add / Edit a Period**")
@@ -146,7 +146,16 @@ with tab1:
                     label, min_value=0, key=f"hraform_{key}", step=500
                 )
 
-        if st.button("➕ Add Period", type="primary"):
+        def add_period_callback():
+            """
+            Runs BEFORE the script reruns and widgets are re-instantiated
+            (Streamlit callback semantics), which is why it's safe to
+            write to hraform_* session-state keys here - doing the same
+            writes directly in the st.button(...) branch below (after
+            the widgets have already rendered once this run) raises
+            StreamlitAPIException: "cannot be modified after the widget
+            ... is instantiated."
+            """
             new_period = {
                 "start_month": st.session_state["hraform_start_month"],
                 "num_months": st.session_state["hraform_num_months"],
@@ -154,7 +163,24 @@ with tab1:
             for key in ALL_FIELD_KEYS:
                 new_period[key] = st.session_state[f"hraform_{key}"]
             st.session_state.hra_periods.append(new_period)
-            st.rerun()
+
+            # Reset the form for the next period, instead of leaving
+            # this period's values sitting in the fields - without
+            # this, adding a 2nd/3rd period means manually zeroing out
+            # every field first. Start month auto-advances to right
+            # after this period ends (a convenience for the common
+            # case of entering consecutive periods); Number of months
+            # resets to 1 since it rarely repeats period-to-period.
+            end_idx = (
+                FISCAL_MONTHS.index(new_period["start_month"])
+                + new_period["num_months"]
+            ) % 12
+            st.session_state["hraform_start_month"] = FISCAL_MONTHS[end_idx]
+            st.session_state["hraform_num_months"] = 1
+            for key in ALL_FIELD_KEYS:
+                st.session_state[f"hraform_{key}"] = 0
+
+        st.button("➕ Add Period", type="primary", on_click=add_period_callback)
 
     if not st.session_state.hra_periods:
         st.info("No periods added yet - fill in the form above and click 'Add Period'.")
@@ -1383,12 +1409,27 @@ with tab2:
 
             section_header("")
             if final_balance_old < final_balance_new:
-                st.success(
-                    f"Choose Old Regime. Tax Saving = ₹{final_balance_new - final_balance_old:,.0f}"
-                )
+                final_winner = "Old Regime"
+                final_saving = final_balance_new - final_balance_old
             elif final_balance_new < final_balance_old:
-                st.success(
-                    f"Choose New Regime. Tax Saving = ₹{final_balance_old - final_balance_new:,.0f}"
-                )
+                final_winner = "New Regime"
+                final_saving = final_balance_old - final_balance_new
             else:
-                st.info("Both regimes result in the same tax.")
+                final_winner = None
+                final_saving = 0
+
+            final_verdict_text = (
+                f"✅ Choose {final_winner} — total saving = ₹{final_saving:,.0f}"
+                if final_winner
+                else "✅ Both regimes result in the same tax"
+            )
+            st.markdown(
+                f"<div style='background-color:rgba(34,197,94,0.15); "
+                f"color:#4ade80; border-radius:10px; padding:16px; "
+                f"text-align:center; margin-top:8px;margin-bottom:16px;'>"
+                f"<div style='font-size:1.3rem; font-weight:700;'>{final_verdict_text}</div>"
+                f"<div style='font-size:0.75rem; opacity:0.8; margin-top:4px;'>"
+                f"Final figure - includes Advance Tax Interest and everything above</div>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )

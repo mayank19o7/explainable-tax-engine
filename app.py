@@ -248,6 +248,7 @@ with tab1:
             for _, label in EARNINGS_FIELDS + MISC_FIELDS:
                 totals[label] = sum(r[label] for r in earn_month_rows)
             totals["Gross Earnings"] = sum(r["Gross Earnings"] for r in earn_month_rows)
+            total_gross_earnings = totals["Gross Earnings"]
             st.dataframe(
                 earn_month_rows + [totals],
                 column_config={
@@ -380,9 +381,16 @@ with tab1:
             f"₹{agg_exemption:,.0f}</div></div>",
             unsafe_allow_html=True,
         )
+        st.session_state["hra_tab_computed"] = {
+            "gross_salary": total_gross_earnings,
+            "basic": total_basic,
+            "hra_received": total_hra_received,
+            "rent": total_rent,
+            "is_metro": is_metro_multi,
+        }
         st.caption(
-            "Copy this figure into the Full Computation tab's HRA section "
-            "for the full tax calculation."
+            "✅ These totals are now available in the Full Computation tab - "
+            "look for the 'Pull totals from HRA Calculator tab' button there."
         )
 
 
@@ -440,12 +448,28 @@ with tab2:
                 )
                 full_age_category = full_age_label_to_category[full_age_label]
 
+        hra_tab_data = st.session_state.get("hra_tab_computed")
+        if hra_tab_data:
+            if st.button(
+                "⬇️ Pull totals from HRA Calculator tab",
+                key="pull_hra_totals",
+                help="Fills Gross Salary, Basic, HRA Received, Rent, and Metro "
+                "flag from the totals computed in the HRA Calculator tab. "
+                "You can still edit any of them afterward.",
+            ):
+                st.session_state["full_gross"] = hra_tab_data["gross_salary"]
+                st.session_state["full_basic"] = hra_tab_data["basic"]
+                st.session_state["full_hra"] = hra_tab_data["hra_received"]
+                st.session_state["full_rent"] = hra_tab_data["rent"]
+                st.session_state["full_metro"] = hra_tab_data["is_metro"]
+                st.rerun()
+
         with st.container(border=True):
             st.subheader(
                 "💰 Gross Salary", help="Total salary before any exemptions/deductions."
             )
             gross_salary = st.number_input(
-                "Gross Salary (₹, annual)", min_value=0, value=2910444, key="full_gross"
+                "Gross Salary (₹, annual)", min_value=0, value=0, key="full_gross"
             )
 
         with st.container(border=True):
@@ -458,19 +482,19 @@ with tab2:
                 full_basic = st.number_input(
                     "Basic Salary (₹, annual)",
                     min_value=0,
-                    value=1419288,
+                    value=0,
                     key="full_basic",
                     help="Should not be zero if you want to deduct 80CCD(2) Employer NPS contribution, which is a % of Basic.",
                 )
                 full_hra_received = st.number_input(
                     "HRA Received (₹, annual)",
                     min_value=0,
-                    value=709647,
+                    value=0,
                     key="full_hra",
                 )
             with fc2:
                 full_rent_paid = st.number_input(
-                    "Rent Paid (₹, annual)", min_value=0, value=300000, key="full_rent"
+                    "Rent Paid (₹, annual)", min_value=0, value=0, key="full_rent"
                 )
                 full_is_metro = st.checkbox("Metro city", value=False, key="full_metro")
 
@@ -1191,16 +1215,22 @@ with tab2:
             assessed_tax_old = max(0, round(net_tax_old - tax_already_paid))
             assessed_tax_new = max(0, round(net_tax_new - tax_already_paid))
 
+            exempt_old = assessed_tax_old < ADVANCE_TAX_THRESHOLD
+            exempt_new = assessed_tax_new < ADVANCE_TAX_THRESHOLD
+
             if adv_is_senior_exempt:
                 st.info("Exempt under Section 207 - no interest applies.")
                 interest_old = interest_new = 0
-            elif (
-                assessed_tax_old < ADVANCE_TAX_THRESHOLD
-                and assessed_tax_new < ADVANCE_TAX_THRESHOLD
-            ):
+            elif exempt_old and exempt_new:
                 st.success("Below ₹10,000 threshold - no obligation.")
                 interest_old = interest_new = 0
             else:
+                if exempt_old or exempt_new:
+                    exempt_label = "Old Regime" if exempt_old else "New Regime"
+                    st.caption(
+                        f"{exempt_label} is below the ₹10,000 threshold (Section 208) "
+                        "and is exempt in that column only."
+                    )
                 st.caption("Cumulative advance tax paid by each date:")
                 qc1, qc2, qc3, qc4 = st.columns(4)
                 paid_jun = qc1.number_input(
@@ -1248,18 +1278,35 @@ with tab2:
                     assessment_year_start, payment_date
                 )
 
-                result_234b_old = calculate_234b_interest(
-                    assessed_tax_old, paid_mar, months_elapsed
-                )
-                result_234c_old = calculate_234c_interest(
-                    assessed_tax_old, cumulative_paid
-                )
-                result_234b_new = calculate_234b_interest(
-                    assessed_tax_new, paid_mar, months_elapsed
-                )
-                result_234c_new = calculate_234c_interest(
-                    assessed_tax_new, cumulative_paid
-                )
+                if exempt_old:
+                    result_234b_old = {
+                        "applicable": False,
+                        "shortfall": 0,
+                        "interest": 0,
+                    }
+                    result_234c_old = {"breakdown": [], "total_interest": 0}
+                else:
+                    result_234b_old = calculate_234b_interest(
+                        assessed_tax_old, paid_mar, months_elapsed
+                    )
+                    result_234c_old = calculate_234c_interest(
+                        assessed_tax_old, cumulative_paid
+                    )
+
+                if exempt_new:
+                    result_234b_new = {
+                        "applicable": False,
+                        "shortfall": 0,
+                        "interest": 0,
+                    }
+                    result_234c_new = {"breakdown": [], "total_interest": 0}
+                else:
+                    result_234b_new = calculate_234b_interest(
+                        assessed_tax_new, paid_mar, months_elapsed
+                    )
+                    result_234c_new = calculate_234c_interest(
+                        assessed_tax_new, cumulative_paid
+                    )
 
                 interest_old = (
                     result_234b_old["interest"] + result_234c_old["total_interest"]
@@ -1301,13 +1348,13 @@ with tab2:
             fbc2.markdown(balance_box(final_balance_new), unsafe_allow_html=True)
 
             section_header("")
-            if net_tax_old < net_tax_new:
+            if final_balance_old < final_balance_new:
                 st.success(
-                    f"Choose Old Regime. Tax Saving = ₹{net_tax_new - net_tax_old:,.0f}"
+                    f"Choose Old Regime. Tax Saving = ₹{final_balance_new - final_balance_old:,.0f}"
                 )
-            elif net_tax_new < net_tax_old:
+            elif final_balance_new < final_balance_old:
                 st.success(
-                    f"Choose New Regime. Tax Saving = ₹{net_tax_old - net_tax_new:,.0f}"
+                    f"Choose New Regime. Tax Saving = ₹{final_balance_old - final_balance_new:,.0f}"
                 )
             else:
                 st.info("Both regimes result in the same tax.")

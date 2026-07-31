@@ -428,7 +428,16 @@ annual number can't represent that.
     also surface an annual **Gross Salary** total (sum of all salary
     components across both structure blocks) so it can directly feed
     the Full Computation tab's "Gross Salary" input instead of that
-    figure being entered separately/manually.
+    figure being entered separately/manually. **STATUS: Built** - a
+    "Pull totals from HRA Calculator tab" button on the Full
+    Computation tab now populates Gross Salary/Basic/HRA
+    Received/Rent/Metro from `st.session_state`, still editable
+    afterward. See the "Already resolved" note under
+    [Backlog & Roadmap](#already-resolved-from-this-review) for a
+    bug caught along the way (Gross Salary total was initially
+    summing each period's unprorated annualized rate rather than the
+    rate/12 × months actually earned, roughly doubling the figure
+    whenever more than one period was present).
 
 ------------------------------------------------------------------------
 
@@ -522,6 +531,18 @@ identity.
 *(This constraint governs the [ITR Filing Assistance / AI Capability](#itr-filing-assistance--ai-capability)
 feature below, but is called out here since it's a project-wide rule,
 not just a feature detail.)*
+
+**Related, narrower rule for `app.py` itself (not just future AI
+integration)**: input widget defaults must never be a real figure
+copied from an actual document, even temporarily during development -
+a few `number_input` defaults (Gross Salary, Basic, HRA Received, Rent
+Paid on the Full Computation tab) were found set to specific
+real-looking figures rather than generic placeholders and have been
+reset to `0`. Unlike the AI/web-search case above, this isn't about
+data leaving the machine at runtime - it's about a real figure ending
+up committed inside tracked source code by accident. See the
+"Already resolved" note under
+[Backlog & Roadmap](#already-resolved-from-this-review) below.
 
 ------------------------------------------------------------------------
 
@@ -703,7 +724,20 @@ implemented (and checked off in `README.md`).
     sections. HRA exemption is computed via the annual-aggregate
     method from the summed Basic/HRA/Rent totals, not summed
     period-by-period - a deliberate simplification for readability
-    (see the section's own caption for the tradeoff).
+    (see the section's own caption for the tradeoff). **The tab is now
+    linked to Full Computation**: a "Pull totals from HRA Calculator
+    tab" button feeds Gross Salary/Basic/HRA Received/Rent/Metro
+    across via `st.session_state`, closing the gap the original design
+    note above called out (previously required manually copying the
+    HRA exemption figure across tabs). Building this handoff caught a
+    genuine bug in the tab's own Gross Salary total: it was initially
+    summed from each period's raw, unprorated annualized rate (so a
+    period covering fewer than 12 months still contributed its full
+    annual rate, and multiple periods roughly doubled the total) -
+    fixed to source from the already-correct prorated monthly
+    breakdown total instead (rate/12 × that period's own months,
+    matching how Total Basic/Total HRA Received were already
+    computed).
 -   **Section 234B/234C Advance Tax Interest** - not originally scoped
     in this plan doc at all; added after encountering it independently
     (via a real Income Tax e-Filing portal computation, not a document
@@ -712,7 +746,16 @@ implemented (and checked off in `README.md`).
     shortfall down to nearest ₹100" assumption (based on a
     misapplied web source) was wrong. The actual rule rounds only the
     final interest per instalment to the nearest rupee, with no
-    rounding of the shortfall itself.
+    rounding of the shortfall itself. A second bug was caught later:
+    the Section 208 ₹10,000 exemption was checked as "both regimes
+    below threshold" (AND) rather than per-regime, so a regime
+    individually under ₹10,000 still had interest applied whenever the
+    other regime was above it. Now evaluated independently per column.
+-   **Privacy hygiene**: `app.py`'s Full Computation tab previously
+    defaulted a few number inputs (Gross Salary, Basic, HRA Received,
+    Rent Paid) to specific, real-looking figures rather than generic
+    placeholders. Replaced with `0` - see the note added under
+    [Privacy-First Constraint](#privacy-first-constraint) above.
 
 ## Future Features
 

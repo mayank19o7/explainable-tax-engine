@@ -765,6 +765,28 @@ implemented (and checked off in `README.md`).
     below threshold" (AND) rather than per-regime, so a regime
     individually under ₹10,000 still had interest applied whenever the
     other regime was above it. Now evaluated independently per column.
+-   **UI design review pass** - flagged the recommendation being
+    buried at the bottom of a long page with no early signal, and the
+    HRA Calculator's "Add Period" form not resetting after each add
+    (forcing manual clearing of every field before the next period).
+    Both fixed: (1) a quick-verdict banner now sits at the top of the
+    Regime Comparison card, based on Net Tax Payable *before* Advance
+    Tax Interest - the fully accurate final verdict (which needs
+    interest, and therefore needs widgets like Tax Already Paid and
+    payment date that only render further down the page) stays at the
+    bottom, now restyled as a matching prominent card instead of a
+    plain `st.success`/`st.info` line, with both banners explicit
+    about whether interest is included so neither is mistaken for the
+    other; (2) the Add Period form now clears all Earnings/Deductions/
+    Misc fields back to 0 and Number of Months back to 1 after each
+    add, with Start Month auto-advanced to right after the period
+    just added, as a convenience for entering consecutive periods.
+    Other items from that review (sticky live summary while
+    scrolling, custom-HTML rows not adapting to Streamlit's
+    light/dark theme, no "stale pull" indicator on the HRA→Full
+    Computation handoff, thousands-separator echo on large number
+    inputs, column-width rebalancing) remain open, roughly in that
+    priority order.
 -   **Privacy hygiene**: `app.py`'s Full Computation tab previously
     defaulted a few number inputs (Gross Salary, Basic, HRA Received,
     Rent Paid) to specific, real-looking figures rather than generic

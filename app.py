@@ -381,12 +381,31 @@ with tab1:
             f"₹{agg_exemption:,.0f}</div></div>",
             unsafe_allow_html=True,
         )
+        # Professional Tax and Employer NPS both have a dedicated 1:1
+        # field on the Full Computation tab (full_pt / 80CCD(2)'s
+        # manual input) - unlike PF/Mediclaim/CSR/Share Adv., which
+        # have no destination there yet, so only these two are worth
+        # carrying across alongside the original 5 fields.
+        total_professional_tax = round(
+            sum(
+                p["prof_tax_annual"] / 12 * p["num_months"]
+                for p in st.session_state.hra_periods
+            )
+        )
+        total_employer_nps = round(
+            sum(
+                p["nps_annual"] / 12 * p["num_months"]
+                for p in st.session_state.hra_periods
+            )
+        )
         st.session_state["hra_tab_computed"] = {
             "gross_salary": total_gross_earnings,
             "basic": total_basic,
             "hra_received": total_hra_received,
             "rent": total_rent,
             "is_metro": is_metro_multi,
+            "professional_tax": total_professional_tax,
+            "employer_nps": total_employer_nps,
         }
         st.caption(
             "✅ These totals are now available in the Full Computation tab - "
@@ -453,15 +472,30 @@ with tab2:
             if st.button(
                 "⬇️ Pull totals from HRA Calculator tab",
                 key="pull_hra_totals",
-                help="Fills Gross Salary, Basic, HRA Received, Rent, and Metro "
-                "flag from the totals computed in the HRA Calculator tab. "
-                "You can still edit any of them afterward.",
+                help="Fills Gross Salary, Basic, HRA Received, Rent, Metro "
+                "flag, Professional Tax, and Employer NPS (switching "
+                "80CCD(2) to manual entry, since Employer NPS is already "
+                "included in Gross Salary above) from the totals computed "
+                "in the HRA Calculator tab. You can still edit any of "
+                "them afterward.",
             ):
                 st.session_state["full_gross"] = hra_tab_data["gross_salary"]
                 st.session_state["full_basic"] = hra_tab_data["basic"]
                 st.session_state["full_hra"] = hra_tab_data["hra_received"]
                 st.session_state["full_rent"] = hra_tab_data["rent"]
                 st.session_state["full_metro"] = hra_tab_data["is_metro"]
+                st.session_state["full_pt"] = hra_tab_data["professional_tax"]
+                # nps_annual (Employer NPS) is already folded into
+                # gross_salary above as part of EARNINGS_FIELDS, so the
+                # 80CCD(2) deduction claimed here must match that same
+                # figure, not the 10%/14%-of-Basic auto-calc estimate -
+                # otherwise the deduction silently drifts from what's
+                # actually sitting inside Gross Salary. Force manual
+                # entry mode so the pulled value sticks.
+                st.session_state["full_employer_nps_manual"] = hra_tab_data[
+                    "employer_nps"
+                ]
+                st.session_state["full_nps_auto"] = False
                 st.rerun()
 
         with st.container(border=True):

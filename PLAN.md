@@ -737,7 +737,21 @@ implemented (and checked off in `README.md`).
     fixed to source from the already-correct prorated monthly
     breakdown total instead (rate/12 × that period's own months,
     matching how Total Basic/Total HRA Received were already
-    computed).
+    computed). A second gap was caught after this: the pull only
+    carried 5 of the fields already computed per-period, leaving out
+    **Professional Tax** and **Employer NPS** even though both have a
+    dedicated 1:1 destination field on the Full Computation tab
+    (`full_pt`, and 80CCD(2)'s manual entry). Employer NPS was the
+    sharper of the two - `nps_annual` is already folded into Gross
+    Salary (it's one of the earnings fields), so the 80CCD(2)
+    deduction claimed elsewhere could silently disagree with the
+    figure actually embedded in Gross Salary if the user left
+    80CCD(2) on its 10%/14%-of-Basic auto-calc after pulling. Fixed by
+    adding both fields to the pulled totals and having the pull also
+    switch 80CCD(2) to manual entry so the pulled value isn't
+    immediately overwritten by the auto-calc. PF/Mediclaim/CSR/Share
+    Adv. remain un-pulled, since none of them have a corresponding
+    input on the Full Computation tab yet.
 -   **Section 234B/234C Advance Tax Interest** - not originally scoped
     in this plan doc at all; added after encountering it independently
     (via a real Income Tax e-Filing portal computation, not a document
